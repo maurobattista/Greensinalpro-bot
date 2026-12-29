@@ -1,0 +1,60 @@
+{
+  "atualizado_em": "2026-12-29T06:33:56.435447+00:00",
+  "data": "2026-12-29",
+  "total_jogos_top10": 5,
+  "jogos": [
+    {
+      "liga": "Primeira Liga",
+      "casa": "Casa Pia",
+      "fora": "Famalicao",
+      "horario": "2026-12-29T18:45:00+00:00",
+      "status": "NS"
+    },
+    {
+      "liga": "Premier League",
+      "casa": "Hull City",
+      "fora": "Leeds",
+      "horario": "2026-12-29T19:30:00+00:00",
+      "status": "NS"
+    },
+    {
+      "liga": "Premier League",
+      "casa": "Tottenham",
+      "fora": "Brighton",
+      "horario": "2026-12-29T19:30:00+00:00",
+      "status": "NS"
+    },
+    {
+      "liga": "Premier League",
+      "casa": "Everton",
+      "fora": "Manchester City",
+      "horario": "2026-12-29T20:15:00+00:00",
+      "status": "NS"
+    },
+    {
+      "liga": "Primeira Liga",
+      "casa": "Benfica",
+      "fora": "Sporting CP",
+      "horario": "2026-12-29T20:45:00+00:00",
+      "status": "NS"
+    }
+  ],
+  "sinais": [
+    {
+      "tipo": "Simples",
+      "liga": "Primeira Liga",
+      "jogo": "Casa Pia x Famalicao",
+      "mercado": "Goals Over/Under - Second Half: Under 1.5",
+      "odd": 1.62,
+      "gestao": "1% da banca"
+    },
+    {
+      "tipo": "Simples",
+      "liga": "Premier League",
+      "jogo": "Hull City x Leeds",
+      "mercado": "Corners 1x2: Away",
+      "odd": 1.6,
+      "gestao": "1% da banca"
+    }
+  ]
+}
