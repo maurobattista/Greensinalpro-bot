@@ -1,5 +1,5 @@
 {
-  "atualizado_em": "2026-12-30T12:31:18.843619+00:00",
+  "atualizado_em": "2026-12-30T18:34:19.389506+00:00",
   "data": "2026-12-30",
   "total_jogos_top10": 8,
   "jogos": [
@@ -65,8 +65,8 @@
       "tipo": "Simples",
       "liga": "Premier League",
       "jogo": "Coventry x Brentford",
-      "mercado": "Corners 1x2: Away",
-      "odd": 1.62,
+      "mercado": "Goals Over/Under First Half: Under 1.5",
+      "odd": 1.6,
       "gestao": "1% da banca"
     },
     {
