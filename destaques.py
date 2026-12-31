@@ -146,27 +146,37 @@ def team_obj(t):
     if not isinstance(logo,str) or not re.fullmatch(r"https://media\.api-sports\.io/football/teams/\d+\.png",logo):logo=None
     return {"name":name,"alias":alias,"logo":logo}
 def generate(api,now):
-    games=[];days=[];today=now.astimezone(TZ).date()
+    cards=[];days=[];today=now.astimezone(TZ).date()
+    # Complete the agenda and odds for each day before querying a later date.
+    # Preserve the existing request cap and stop on provider access/rate errors.
+    seen=set()
     for i in range(3):
         day=(today+timedelta(days=i)).isoformat()
         res=api.get("fixtures",date=day,timezone="America/New_York")
-        if res is not None: games.extend(res);days.append(day)
-    cards=[]
-    for j,badge in chooser(games,now):
-        f=j["fixture"];fid=f["id"]
-        raw=api.get("odds",fixture=fid)
-        consult=datetime.now(timezone.utc)
-        prices=market_prices(raw,fid,consult)
-        cards.append({"id":fid,"league":j["league"]["name"],"scheduled":f["date"],"status":"scheduled",
-                      "venue":(f.get("venue") or {}).get("name"),"badge":badge,
-                      "home":team_obj(j["teams"]["home"]),"away":team_obj(j["teams"]["away"]),
-                      "odds":prices,"odds_consulted_at":consult.isoformat(),
-                      "odds_provider":"API-Football • maior cotação na amostra",
-                      "source_url":"https://www.api-football.com/documentation-v3"})
+        if res is None:
+            break
+        days.append(day)
+        for j,badge in chooser(res,now):
+            f=j["fixture"];fid=f["id"]
+            if fid in seen:continue
+            seen.add(fid)
+            raw=None if getattr(api,"halt",False) else api.get("odds",fixture=fid)
+            consult=datetime.now(timezone.utc)
+            prices=market_prices(raw,fid,consult)
+            cards.append({"id":fid,"league":j["league"]["name"],"scheduled":f["date"],"status":"scheduled",
+                          "venue":(f.get("venue") or {}).get("name"),"badge":badge,
+                          "home":team_obj(j["teams"]["home"]),"away":team_obj(j["teams"]["away"]),
+                          "odds":prices,"odds_consulted_at":consult.isoformat() if raw is not None else None,
+                          "odds_provider":"API-Football • maior cotação na amostra",
+                          "source_url":"https://www.api-football.com/documentation-v3"})
+            # Preserve known fixture metadata; no more network requests after refusal.
+        if getattr(api,"halt",False):break
+    complete=sum(all(c["odds"][m]["value"] is not None for m in MARKETS) for c in cards)
     return {"schema_version":2,"mode":"market","updated_at":datetime.now(timezone.utc).isoformat(),
             "provider":"API-Football • maior cotação na amostra","cards":cards,
-            "days_checked":days,"requests":api.requests,"coverage":"complete" if len(days)==3 else "partial",
-            "failures":api.failures}
+            "days_checked":days,"requests":api.requests,
+            "coverage":"complete" if len(days)==3 and complete==len(cards) else "partial",
+            "cards_complete_odds":complete,"failures":api.failures}
 if __name__=="__main__":
     api=API(os.getenv("API_FOOTBALL_KEY","").strip())
     result=generate(api,datetime.now(timezone.utc))
