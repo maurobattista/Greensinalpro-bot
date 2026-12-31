@@ -1,0 +1,174 @@
+name: GreenSinalPro - Painel automatico teste
+on:
+  schedule:
+    # 1 Jan 2027 11:40 New Jersey; cron UTC, year checked in script.
+    - cron: '40 16 1 1 *'
+permissions:
+  contents: read
+concurrency:
+  group: greensinalpro-painel-automatico-20270101
+  cancel-in-progress: false
+jobs:
+  painel:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Duas leituras privadas com intervalo de oito minutos
+        env:
+          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, uuid, time
+          from datetime import datetime, date, time as dtime
+          from zoneinfo import ZoneInfo
+          from html import escape
+          from urllib.request import Request, build_opener, HTTPRedirectHandler
+          from urllib.parse import urlencode
+          from urllib.error import HTTPError, URLError
+
+          MATCHES = {
+              "1603120": ({2938,2936}, "https://www.spl.com.sa/ar/match/a3e440c7a2e9409cb719d0bef429d3da/al-ittihad-vs-al-taawoun"),
+              "1603122": ({2939,2932}, "https://www.spl.com.sa/ar/match/a1894b0563d44fdc8b2e86a418d79a97/al-nassr-vs-al-hilal"),
+          }
+          STATUS = {"NS":"Pré-jogo","1H":"1º tempo","HT":"Intervalo","2H":"2º tempo","ET":"Prorrogação","BT":"Intervalo da prorrogação","P":"Pênaltis","LIVE":"Em andamento","FT":"Encerrado","AET":"Encerrado após prorrogação","PEN":"Encerrado após pênaltis","PST":"Adiado","CANC":"Cancelado","SUSP":"Suspenso","INT":"Interrompido","ABD":"Abandonado","TBD":"Horário a definir","AWD":"Resultado atribuído","WO":"W.O."}
+          METRICS = [("Shots on Goal","Chutes no alvo"),("Total Shots","Chutes totais"),("Corner Kicks","Escanteios"),("Yellow Cards","Cartões amarelos"),("Red Cards","Cartões vermelhos"),("Fouls","Faltas"),("Ball Possession","Posse de bola")]
+          FUSO = ZoneInfo("America/New_York")
+          class SafeError(Exception): pass
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          OPENER=build_opener(NoRedirect())
+
+          def request_json(url, data=None, headers=None, label="Serviço"):
+              try:
+                  with OPENER.open(Request(url,data=data,headers=headers or {}),timeout=20) as r:
+                      raw=r.read(4_000_001)
+                      if len(raw)>4_000_000: raise SafeError(label+": resposta excedeu limite.")
+                      result=json.loads(raw)
+                      if not isinstance(result,dict): raise SafeError(label+": resposta inválida.")
+                      return result
+              except HTTPError as e:
+                  raise SafeError(label+": HTTP "+str(e.code)+".") from None
+              except (URLError,TimeoutError,OSError,ValueError):
+                  raise SafeError(label+": falha de comunicação ou resposta inválida.") from None
+
+          def num(x):
+              return x if type(x) is int and x>=0 else None
+          def val(x): return str(x) if x is not None else "—"
+          def safe(x): return escape(str(x)[:180],quote=True)
+          def label(x, fallback="—"):
+              return x[:100] if isinstance(x,str) and x.strip() else fallback
+          def stat_value(key,x):
+              if key=="Ball Possession":
+                  return x if isinstance(x,str) and re.fullmatch(r"(?:100|[0-9]{1,2})%",x) else None
+              return num(x)
+          def normalise(payload, fixture_id):
+              if payload.get("errors"):
+                  keys=payload["errors"]
+                  tags=" ".join(str(k).lower() for k in keys) if isinstance(keys,dict) else ""
+                  if "plan" in tags: raise SafeError("Plano atual não permite esta consulta.")
+                  if any(k in tags for k in ("limit","requests","rate")): raise SafeError("Limite de consultas atingido.")
+                  raise SafeError("API retornou erro; sem dados.")
+              records=payload.get("response")
+              if not isinstance(records,list) or len(records)!=1: raise SafeError("Partida indisponível.")
+              r=records[0]; f=r["fixture"]; teams=r["teams"]; expected, official=MATCHES[fixture_id]
+              order=[teams[k]["id"] for k in ("home","away")]
+              if f["id"]!=int(fixture_id) or set(order)!=expected: raise SafeError("Partida retornada não corresponde ao teste.")
+              names=[label(teams[k].get("name")) for k in ("home","away")]
+              statmap={}
+              for block in r.get("statistics") or []:
+                  tid=block.get("team",{}).get("id")
+                  if tid in expected:
+                      statmap[tid]={x.get("type"):x.get("value") for x in block.get("statistics") or [] if isinstance(x,dict)}
+              linemap={}
+              for block in r.get("lineups") or []:
+                  tid=block.get("team",{}).get("id")
+                  if tid not in expected: continue
+                  players=[]
+                  for x in block.get("startXI") or []:
+                      p=x.get("player",{})
+                      if isinstance(p.get("name"),str) and p["name"].strip():
+                          players.append((num(p.get("number")),label(p["name"]),label(p.get("pos"),"")))
+                  linemap[tid]={"formation":label(block.get("formation")),"coach":label((block.get("coach") or {}).get("name")),"players":players[:11]}
+              metricrows=[(desc,*[stat_value(key,statmap.get(t,{}).get(key)) for t in order]) for key,desc in METRICS]
+              return {"names":names,"status":STATUS.get((f.get("status") or {}).get("short"),"Estado indisponível"),
+                      "short":(f.get("status") or {}).get("short"),
+                      "minute":num((f.get("status") or {}).get("elapsed")),
+                      "scores":[num((r.get("goals") or {}).get(k)) for k in ("home","away")],
+                      "metrics":metricrows,"lineups":[linemap.get(i,{}) for i in order],"referee":label(f.get("referee")),
+                      "venue":label((f.get("venue") or {}).get("name")),"league":label((r.get("league") or {}).get("name")),
+                      "official":official}
+          CSS = """*{box-sizing:border-box}body{margin:0;background:#09121b;color:#eef5fa;font-family:system-ui,-apple-system,sans-serif;line-height:1.5}main{max-width:1000px;margin:auto;padding:24px 16px}.brand{font-size:23px;font-weight:900;color:#76e4bc}.tag{font-size:12px;font-weight:800;letter-spacing:.09em;color:#eecf87}.card{background:#102332;border:1px solid #254354;border-radius:16px;padding:20px;margin:14px 0}.hero{text-align:center;background:linear-gradient(125deg,#12392f,#142b43)}h1{font-size:clamp(22px,5vw,35px);margin:8px 0}h2{font-size:20px;margin:0 0 14px}.score{font-size:clamp(38px,10vw,66px);font-weight:800;color:#81ecc4}.small,footer{font-size:13px;color:#adc0cf}.line{display:grid;grid-template-columns:1fr 1fr;gap:12px}.team{min-width:0;background:#0c1d28;padding:12px;border-radius:12px}.team strong{font-size:16px;overflow-wrap:anywhere}ol{padding-left:18px;margin:8px 0 0}li{padding:5px 0;color:#e5eef6;overflow-wrap:anywhere}table{border-collapse:separate;border-spacing:0 7px;width:100%;table-layout:fixed;text-align:center}th{font-size:12px;overflow-wrap:anywhere;color:#b8d5e3}td{padding:8px 4px;background:#173745;color:#e8f9f1;overflow-wrap:anywhere;font-weight:700}td:nth-child(2){background:#142a39;color:#d4e3ed;font-weight:500;font-size:13px}.foot{display:flex;gap:10px;flex-wrap:wrap}a{color:#8de4c4}p{margin:8px 0}@media(max-width:420px){main{padding:12px 8px}.card{padding:12px}.team{padding:8px}li{font-size:13px}.line{gap:8px}}"""
+          def render(d, when):
+              left,right=d["names"]
+              h=f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>GreenSinalPro | Centro da partida</title><style>{CSS}</style></head><body><main><div class="brand">GreenSinalPro</div><div class="tag">PAINEL PRIVADO · TESTE DE COBERTURA</div><section class="card hero"><div class="tag">{safe(d['status'])}{' · '+str(d['minute'])+' min' if d['minute'] is not None else ''}</div><h1>{safe(left)} × {safe(right)}</h1><div class="score">{val(d['scores'][0])} : {val(d['scores'][1])}</div><p>{safe(d['league'])} · {safe(d['venue'])}</p><p class="small">Árbitro: {safe(d['referee'])}</p><p class="small">Registro consultado: {safe(when)} NJ. Este arquivo mostra uma fotografia da consulta; não se atualiza sozinho.</p></section><section class="card"><h2>Estatísticas da partida</h2><table><thead><tr><th>{safe(left)}</th><th>Indicador</th><th>{safe(right)}</th></tr></thead><tbody>"""
+              for desc,a,b in d["metrics"]:
+                  h+=f"<tr><td>{safe(val(a))}</td><td>{safe(desc)}</td><td>{safe(val(b))}</td></tr>"
+              h+="</tbody></table><p class='small'>— significa dado indisponível; nunca é substituído por zero.</p></section><section class='card'><h2>Escalações retornadas pela API</h2><div class='line'>"
+              for name,l in zip(d["names"],d["lineups"]):
+                  h+=f"<div class='team'><strong>{safe(name)}</strong><p class='small'>Formação: {safe(l.get('formation','—'))}<br>Técnico: {safe(l.get('coach','—'))}</p>"
+                  if l.get("players"):
+                      h+="<ol>"+''.join(f"<li>{safe(val(n))} · {safe(p)} {safe(pos)}</li>" for n,p,pos in l["players"])+"</ol>"
+                      if len(l["players"])!=11: h+="<p class='small'>Escalação incompleta.</p>"
+                  else: h+="<p class='small'>Escalação não disponível.</p>"
+                  h+="</div>"
+              h+=f"""</div></section><footer><p>Fonte: API-Football. Dados em validação, somente para teste privado. O horário indica quando consultamos, não garante atualização simultânea do provedor. Sem previsão, recomendação ou aposta.</p><div class='foot'><a href="{safe(d['official'])}" rel="noopener noreferrer">Fonte oficial da liga</a><a href="https://www.api-football.com/documentation-v3" rel="noopener noreferrer">API-Football</a></div></footer></main></body></html>"""
+              return h
+
+          def telegram(token, method, fields, html=None):
+              url="https://api.telegram.org/bot"+token+"/"+method
+              if html is None:
+                  body=urlencode(fields).encode(); headers={"Content-Type":"application/x-www-form-urlencoded"}
+              else:
+                  boundary=uuid.uuid4().hex; parts=[]
+                  for k,v in fields.items():
+                      parts.append((f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n').encode())
+                  parts.append((f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="GreenSinalPro_painel_teste.html"\r\nContent-Type: text/html; charset=utf-8\r\n\r\n').encode()+html.encode()+b"\r\n")
+                  parts.append((f'--{boundary}--\r\n').encode());body=b"".join(parts)
+                  headers={"Content-Type":"multipart/form-data; boundary="+boundary}
+              r=request_json(url,body,headers,"Telegram")
+              if r.get("ok") is not True or not isinstance(r.get("result"),dict):
+                  raise SafeError("Telegram não confirmou a operação.")
+              return r["result"]
+
+          def allowed_window(now):
+              return now.astimezone(FUSO).date()==date(2027,1,1) and dtime(11,40)<=now.astimezone(FUSO).time().replace(tzinfo=None)<=dtime(13,5)
+
+          def read_and_send(fixture_id,key,token,chat,sample):
+              data=request_json("https://v3.football.api-sports.io/fixtures?id="+fixture_id,headers={"x-apisports-key":key},label="API-Football")
+              when=datetime.now(FUSO).strftime("%d/%m/%Y %H:%M:%S")
+              d=normalise(data,fixture_id)
+              if d["short"] not in {"1H","HT","2H","LIVE"} or d["minute"] is None or any(n is None for n in d["scores"]):
+                  print("Partida não está em andamento com placar e minuto confirmados. Sem envio.");return False
+              caption=f"🧪 GreenSinalPro | Teste automático {sample}/2\n"+" × ".join(d["names"])+"\n"+d["status"]+" · "+str(d["minute"])+" min | "+('–'.join(val(n) for n in d["scores"]))+"\nConsulta "+when+" NJ\n"
+              caption+="\n".join(desc+": "+val(a)+"–"+val(b) for desc,a,b in d["metrics"][:5])
+              caption+="\nAbra o arquivo HTML para ver o painel e as escalações. Retrato da consulta, não atualiza sozinho."
+              result=telegram(token,"sendDocument",{"chat_id":chat,"caption":caption[:1000],"disable_content_type_detection":"true"},render(d,when))
+              if str((result.get("chat") or {}).get("id"))!=chat or not isinstance(result.get("message_id"),int) or not isinstance(result.get("document"),dict):
+                  raise SafeError("Telegram não confirmou o documento no destino privado.")
+              print("Telegram: leitura privada "+str(sample)+"/2 aceita. Nenhuma alteração no site.");return True
+
+
+          def main():
+              if not allowed_window(datetime.now(FUSO)):
+                  print("Fora da janela única de 1º de janeiro de 2027. Nenhuma consulta.");return
+              fixture_id="1603122"
+              key=os.environ.get("API_FOOTBALL_KEY","").strip()
+              token=os.environ.get("TELEGRAM_BOT_TOKEN","").strip()
+              chat=os.environ.get("TELEGRAM_CHAT_ID","").strip()
+              if not key or not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+",token) or not chat.isdecimal(): raise SafeError("Configuração ausente ou inválida.")
+              dest=telegram(token,"getChat",{"chat_id":chat})
+              if dest.get("type")!="private" or str(dest.get("id"))!=chat: raise SafeError("Destino privado não confirmado.")
+              if not read_and_send(fixture_id,key,token,chat,1):return
+              time.sleep(480)
+              if not allowed_window(datetime.now(FUSO)):
+                  print("Janela encerrada. Sem segunda consulta.");return
+              read_and_send(fixture_id,key,token,chat,2)
+
+          if __name__=="__main__":
+              try: main()
+              except SafeError as e: print("Teste interrompido:",e); raise SystemExit(1)
+              except Exception: print("Teste interrompido: resposta inesperada, sem exposição de credenciais."); raise SystemExit(1)
+          PY
