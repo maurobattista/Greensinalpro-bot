@@ -1,0 +1,110 @@
+name: GreenSinalPro - Teste de cobertura
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cobertura:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verificar cobertura estatistica (1 consulta)
+        env:
+          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError, URLError
+
+          FIXTURE = 1603120
+          EXPECTED_TEAMS = {2938, 2936}
+          METRICS = (
+              ("Shots on Goal", "Chutes no alvo"),
+              ("Total Shots", "Chutes totais"),
+              ("Corner Kicks", "Escanteios"),
+              ("Yellow Cards", "Cartoes amarelos"),
+              ("Red Cards", "Cartoes vermelhos"),
+          )
+          def numeric(value):
+              return type(value) is int and value >= 0
+
+          def coverage(data):
+              if not isinstance(data, dict):
+                  raise ValueError("Resposta invalida")
+              if data.get("errors"):
+                  errors = data["errors"]
+                  tags = " ".join(str(k).lower() for k in errors) if isinstance(errors, dict) else ""
+                  if "plan" in tags:
+                      return "Plano atual nao permite a consulta."
+                  if "limit" in tags or "requests" in tags or "rate" in tags:
+                      return "Limite de consultas atingido."
+                  if "token" in tags or "key" in tags or "auth" in tags:
+                      return "Credencial recusada pelo provedor."
+                  return "Provedor retornou erro; sem dados."
+              rows = data.get("response")
+              if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+                  return "Partida indisponivel nesta consulta."
+              row = rows[0]
+              f, teams = row.get("fixture", {}), row.get("teams", {})
+              if not isinstance(f, dict) or not isinstance(teams, dict):
+                  return "Formato de partida inesperado."
+              ids = [teams.get(k, {}).get("id") for k in ("home", "away")]
+              if f.get("id") != FIXTURE or set(ids) != EXPECTED_TEAMS:
+                  return "Partida nao corresponde ao teste."
+              stats = {}
+              for t in row.get("statistics") or []:
+                  if not isinstance(t, dict):
+                      continue
+                  teamid = (t.get("team") or {}).get("id")
+                  if teamid in EXPECTED_TEAMS:
+                      stats[teamid] = {s.get("type"): s.get("value") for s in t.get("statistics") or [] if isinstance(s, dict)}
+              lineups={}
+              for t in row.get("lineups") or []:
+                  if not isinstance(t, dict):
+                      continue
+                  teamid = (t.get("team") or {}).get("id")
+                  players=t.get("startXI")
+                  if teamid in EXPECTED_TEAMS and isinstance(players,list):
+                      playerids=[(p.get("player") or {}).get("id") for p in players if isinstance(p,dict)]
+                      lineups[teamid]=(len(playerids)==11 and all(type(x) is int and x>0 for x in playerids) and len(set(playerids))==11)
+              status = (f.get("status") or {}).get("short")
+              goals = row.get("goals") or {}
+              allowed_status = {"NS","TBD","1H","HT","2H","ET","BT","P","SUSP","INT","FT","AET","PEN","PST","CANC","ABD","AWD","WO","LIVE"}
+              result=["Partida confirmada: Al-Ittihad x Al-Taawon", "Estado: "+(status if status in allowed_status else "indisponivel"),
+                     "Placar numerico: "+("disponivel" if all(numeric(goals.get(k)) for k in ("home","away")) else "indisponivel"),
+                     "Minuto: "+("disponivel" if numeric((f.get("status") or {}).get("elapsed")) else "indisponivel"),
+                     "Escalacoes de 11 jogadores completos: "+str(sum(lineups.values()))+"/2 equipes"]
+              for key, label in METRICS:
+                  count=sum(numeric(stats.get(i,{}).get(key)) for i in ids)
+                  result.append(f"{label}: {count}/2 equipes com dados")
+              result.append("Apenas disponibilidade de campos; nenhum dado faltante foi tratado como zero.")
+              return "\n".join(result)
+
+          def main():
+              key=os.environ.get("API_FOOTBALL_KEY","").strip()
+              print("GREENSINALPRO - DIAGNOSTICO DE COBERTURA")
+              print("Consulta NJ:",datetime.now(ZoneInfo("America/New_York")).strftime("%d/%m/%Y %H:%M:%S"))
+              if not key:
+                  print("Chave API_FOOTBALL_KEY ausente. Consultas: 0.")
+                  return
+              url="https://v3.football.api-sports.io/fixtures?id="+str(FIXTURE)
+              try:
+                  with urlopen(Request(url,headers={"x-apisports-key":key}),timeout=20) as r:
+                      data=json.loads(r.read())
+                  print(coverage(data))
+              except HTTPError as e:
+                  print("HTTP",e.code,"- consulta recusada ou indisponivel.")
+              except (URLError, TimeoutError, OSError, ValueError, TypeError, AttributeError, KeyError):
+                  print("Falha de comunicacao ou resposta inesperada.")
+              finally:
+                  print("Consultas tentadas: 1. Sem alteracoes de site, Telegram ou arquivos.")
+
+          if __name__=="__main__":
+              main()
+          PY
