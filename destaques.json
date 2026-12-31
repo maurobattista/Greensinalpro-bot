@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "mode": "market",
-  "updated_at": "2026-12-31T19:59:31.905010+00:00",
+  "updated_at": "2026-12-31T23:53:27.187761+00:00",
   "provider": "API-Football • maior cotação na amostra",
   "cards": [
     {
@@ -25,30 +25,30 @@
         "home": {
           "value": 3.9,
           "count": 10,
-          "provider_update_at": "2026-12-31T16:15:15+00:00"
+          "provider_update_at": "2026-12-31T20:08:14+00:00"
         },
         "draw": {
           "value": 4.0,
           "count": 10,
-          "provider_update_at": "2026-12-31T16:15:15+00:00"
+          "provider_update_at": "2026-12-31T20:08:14+00:00"
         },
         "away": {
           "value": 2.02,
           "count": 10,
-          "provider_update_at": "2026-12-31T16:15:15+00:00"
+          "provider_update_at": "2026-12-31T20:08:14+00:00"
         },
         "btts": {
           "value": 1.5,
           "count": 7,
-          "provider_update_at": "2026-12-31T16:15:15+00:00"
+          "provider_update_at": "2026-12-31T20:08:14+00:00"
         },
         "over25": {
-          "value": 1.53,
+          "value": 1.5,
           "count": 7,
-          "provider_update_at": "2026-12-31T16:15:15+00:00"
+          "provider_update_at": "2026-12-31T20:08:14+00:00"
         }
       },
-      "odds_consulted_at": "2026-12-31T19:59:30.208181+00:00",
+      "odds_consulted_at": "2026-12-31T23:53:25.558714+00:00",
       "odds_provider": "API-Football • maior cotação na amostra",
       "source_url": "https://www.api-football.com/documentation-v3"
     }
