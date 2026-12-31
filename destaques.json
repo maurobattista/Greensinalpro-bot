@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "mode": "market",
-  "updated_at": "2026-12-31T12:00:05.153801+00:00",
+  "updated_at": "2026-12-31T16:08:22.735217+00:00",
   "provider": "API-Football • maior cotação na amostra",
   "cards": [
     {
@@ -48,7 +48,7 @@
           "provider_update_at": null
         }
       },
-      "odds_consulted_at": "2026-12-31T12:00:05.153615+00:00",
+      "odds_consulted_at": "2026-12-31T16:08:22.735038+00:00",
       "odds_provider": "API-Football • maior cotação na amostra",
       "source_url": "https://www.api-football.com/documentation-v3"
     },
@@ -96,7 +96,7 @@
           "provider_update_at": null
         }
       },
-      "odds_consulted_at": "2026-12-31T12:00:05.153787+00:00",
+      "odds_consulted_at": "2026-12-31T16:08:22.735192+00:00",
       "odds_provider": "API-Football • maior cotação na amostra",
       "source_url": "https://www.api-football.com/documentation-v3"
     }
