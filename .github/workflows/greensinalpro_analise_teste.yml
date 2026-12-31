@@ -1,0 +1,177 @@
+name: GreenSinalPro Analise Privada Teste
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analise-teste:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar comparação e enviar relatório de teste
+        shell: bash
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
+        run: |
+          python3 - <<'PY'
+          from datetime import datetime, timezone
+          from zoneinfo import ZoneInfo
+          from pathlib import Path
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError, URLError
+          import json, os, sys, time
+
+          FUSO=ZoneInfo("America/New_York")
+          BASE="https://v3.football.api-sports.io"
+          AGORA=datetime.now(timezone.utc)
+          # Registros do laboratório, coletados ANTES dos jogos.
+          # São observações históricas datadas, não dados atualizados nem previsões.
+          AMOSTRAS={
+            1603120: ("2026-12-31T12:00:00-05:00",
+                      (7,5,3,2),(5,5,3,3)),
+            1603122: ("2027-01-01T11:30:00-05:00",
+                      (6,6,None,None),(4,7,None,None)),
+          }
+          # Não enviar o endereço da planilha (privada); só texto ao destino confirmado.
+
+          def falha(m):
+              print("Telegram: FALHA - "+m,flush=True)
+              sys.exit(1)
+
+          def dt(s):
+              try:
+                  x=datetime.fromisoformat(s.replace("Z","+00:00"))
+                  return x if x.tzinfo is not None else None
+              except (ValueError,AttributeError,TypeError): return None
+
+          def telegram(token,method,payload):
+              try:
+                  req=Request("https://api.telegram.org/bot"+token+"/"+method,
+                              data=json.dumps(payload).encode(),
+                              headers={"Content-Type":"application/json"},method="POST")
+                  with urlopen(req,timeout=15) as r: d=json.load(r)
+                  if d.get("ok") is not True: falha(method+": resposta não aceita.")
+                  return d.get("result")
+              except HTTPError as e: falha(method+": HTTP "+str(e.code)+". Confira os Secrets e o chat.")
+              except (URLError,OSError,ValueError,TypeError): falha(method+": conexão/resposta inválida.")
+
+          class API:
+              def __init__(self,key):
+                  self.key=key
+                  self.n=0
+                  self.remaining=None
+                  self.blocked=False
+              def get(self,**params):
+                  if not self.key or self.blocked or self.n>=6 or self.remaining==0:
+                      return None
+                  if self.n: time.sleep(1)
+                  self.n+=1
+                  req=Request(BASE+"/fixtures?"+urlencode(params),headers={"x-apisports-key":self.key})
+                  try:
+                      with urlopen(req,timeout=12) as r:
+                          rem=r.headers.get("x-ratelimit-requests-remaining","")
+                          if rem.isdigit(): self.remaining=int(rem)
+                          d=json.load(r)
+                      if d.get("errors"):
+                          self.blocked=True  # não contornar limitação do plano
+                          return None
+                      if d.get("paging",{}).get("total",1)!=1: return None
+                      return d.get("response") if isinstance(d.get("response"),list) else None
+                  except (HTTPError,URLError,OSError,ValueError,TypeError):
+                      self.blocked=True
+                      return None
+
+          def resultados(jogos,tid,lid,season,antes,lado=None,n=10):
+              if not isinstance(jogos,list): return None
+              rows=[]; seen=set()
+              for j in sorted(jogos,key=lambda j:dt(j.get("fixture",{}).get("date")) or datetime.min.replace(tzinfo=timezone.utc),reverse=True):
+                  f, l, t, g=(j.get(k,{}) or {} for k in ("fixture","league","teams","goals"))
+                  date=dt(f.get("date")); fid=f.get("id")
+                  if (not date or date>=antes or f.get("status",{}).get("short")!="FT" or not fid or fid in seen or l.get("id")!=lid or l.get("season")!=season): continue
+                  loc="home" if t.get("home",{}).get("id")==tid else "away" if t.get("away",{}).get("id")==tid else None
+                  if not loc or (lado and loc!=lado): continue
+                  h,a=g.get("home"),g.get("away")
+                  if any(type(v)!=int or v<0 for v in (h,a)): continue
+                  rows.append((h>0 and a>0,h+a>2)); seen.add(fid)
+                  if len(rows)==n: break
+              return (sum(x[0] for x in rows),sum(x[1] for x in rows)) if len(rows)==n else None
+
+          def consultar(api,card,now):
+              fid=card["id"]; kickoff=dt(card.get("scheduled"))
+              known=AMOSTRAS.get(fid)
+              if known and kickoff==dt(known[0]):
+                  return known[1],known[2],"Registro manual de 31/12, 00h40 NJ (SaudiMatches)."
+              js=api.get(id=fid,timezone="America/New_York")
+              if not js or len(js)!=1: return None,None,"Histórico indisponível na API."
+              j=js[0]; f=j.get("fixture",{}); l=j.get("league",{}); t=j.get("teams",{})
+              if f.get("id")!=fid or dt(f.get("date"))!=kickoff or f.get("status",{}).get("short")!="NS": return None,None,"Horário/status não confirmado pela API."
+              if not l.get("id") or not l.get("season"): return None,None,"Liga/temporada indisponível."
+              vals=[]
+              for lado in ("home","away"):
+                  tid=t.get(lado,{}).get("id")
+                  if not tid: return None,None,"Equipe não confirmada."
+                  # Um único endpoint autorizado: não buscar temporada proibida por outras rotas.
+                  hist=api.get(league=l["id"],season=l["season"],team=tid,status="FT",timezone="America/New_York")
+                  geral=resultados(hist,tid,l["id"],l["season"],now,n=10)
+                  local=resultados(hist,tid,l["id"],l["season"],now,lado=lado,n=5)
+                  vals.append((*(geral or (None,None)),*(local or (None,None))))
+              return vals[0],vals[1],"Fonte: API-Football | apenas jogos concluídos da liga."
+
+          def v(x,n):
+              return "—" if x is None else str(x)+"/"+str(n)
+
+          def relato(payload,now,api):
+              atualizado=dt(payload.get("updated_at"))
+              cards=payload.get("cards")
+              if not atualizado or atualizado>now or (now-atualizado).total_seconds()>86400 or not isinstance(cards,list):
+                  return "🧪 GreenSinalPro | TESTE PRIVADO\nAgenda indisponível/desatualizada. Nenhuma análise."
+              jogos=[]
+              for c in cards:
+                  inicio=dt(c.get("scheduled"))
+                  if inicio and inicio>now and c.get("status")=="scheduled" and type(c.get("id")) is int and c.get("home",{}).get("name") and c.get("away",{}).get("name"):
+                      jogos.append(c)
+              msg=["🧪 GreenSinalPro | TESTE PRIVADO","Comparação pré-jogo • sem aposta ou previsão validada","Consulta: "+now.astimezone(FUSO).strftime("%d/%m %H:%M NJ")]
+              if not jogos: msg.append("\nNenhum jogo futuro com agenda confirmada.")
+              for c in sorted(jogos,key=lambda c:dt(c["scheduled"]))[:2]:
+                  a,b,source=consultar(api,c,now)
+                  home=c["home"]["name"][:80]; away=c["away"]["name"][:80]
+                  msg.extend(["\n⚽ "+home+" × "+away,dt(c["scheduled"]).astimezone(FUSO).strftime("%d/%m • %H:%M NJ")+" | "+c.get("league","Liga")[:50]])
+                  for nome,x in ((home,a),(away,b)):
+                      x=x or (None,None,None,None)
+                      msg.append(nome+": ambas "+v(x[0],10)+" | +2,5 "+v(x[1],10))
+                      msg.append("Recorte mando: ambas "+v(x[2],5)+" | +2,5 "+v(x[3],5))
+                  msg.append(source)
+                  # Critério em estudo, apenas indicador descritivo; não gerar entradas.
+                  def estado(i):
+                      if not a or not b: return "dados insuficientes"
+                      z=(a[i],b[i],a[i+2],b[i+2])
+                      if any(x is not None and x<lim for x,lim in zip(z,(7,7,3,3))): return "não atingido"
+                      if any(x is None for x in z): return "dados insuficientes"
+                      return "atingido (somente teste)"
+                  msg.append("Critério histórico: ambas "+estado(0)+"; +2,5 "+estado(1)+".")
+              msg.append("\nFrequências passadas não garantem resultados futuros. Sem sinais de aposta. Dados ausentes = —.")
+              return "\n".join(msg)
+
+          def main():
+              token=os.getenv("TELEGRAM_BOT_TOKEN","").strip(); chat=os.getenv("TELEGRAM_CHAT_ID","").strip()
+              if not token or not chat.isdecimal(): falha("Secrets ausentes ou destino não privado.")
+              dest=telegram(token,"getChat",{"chat_id":chat})
+              if not isinstance(dest,dict) or dest.get("type")!="private" or str(dest.get("id"))!=chat: falha("Destino não confirmado como privado.")
+              try:
+                  payload=json.loads(Path("destaques.json").read_text(encoding="utf-8"))
+                  mensagem=relato(payload,AGORA,API(os.getenv("API_FOOTBALL_KEY","").strip()))
+              except (OSError,ValueError,TypeError,KeyError,AttributeError):
+                  mensagem="🧪 GreenSinalPro | TESTE PRIVADO\nDados da agenda indisponíveis. Nenhuma análise."
+              r=telegram(token,"sendMessage",{"chat_id":chat,"text":mensagem})
+              if not isinstance(r,dict) or not isinstance(r.get("message_id"),int) or str(r.get("chat",{}).get("id"))!=chat: falha("Envio não confirmado.")
+              print("Telegram: OK - relatório de teste aceito. Confira o telefone.",flush=True)
+
+          if __name__=="__main__": main()
+          PY
