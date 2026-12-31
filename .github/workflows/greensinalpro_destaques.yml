@@ -1,0 +1,32 @@
+name: GreenSinalPro Vitrine de Odds
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 11,15,19,23 * * *'
+permissions:
+  contents: write
+concurrency:
+  group: greensinalpro-destaques
+  cancel-in-progress: false
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Consultar agenda e odds
+        env:
+          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
+        run: python destaques.py
+      - name: Salvar somente a vitrine
+        run: |
+          git config user.name "GreenSinalPro Vitrine"
+          git config user.email "bot@greensinalpro.local"
+          git add -- destaques.json
+          if git diff --staged --quiet; then exit 0; fi
+          git commit -m "Atualizar agenda e odds"
+          git pull --rebase origin main
+          git push origin main
