@@ -1,0 +1,84 @@
+name: GreenSinalPro Teste Telegram
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  testar-telegram:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verificar destino e enviar mensagem de teste
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError, URLError
+
+          token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+          chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+
+          def falha(mensagem):
+              print("Telegram: FALHA - " + mensagem, flush=True)
+              sys.exit(1)
+
+          if not token or not chat:
+              falha("Falta configurar TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID nos Secrets.")
+          if not chat.isdecimal():
+              falha("O chat de teste deve ser um ID numérico privado (positivo).")
+
+          def chamada(metodo, payload):
+              try:
+                  req = Request(
+                      "https://api.telegram.org/bot" + token + "/" + metodo,
+                      data=json.dumps(payload).encode("utf-8"),
+                      headers={"Content-Type": "application/json"},
+                      method="POST",
+                  )
+                  with urlopen(req, timeout=15) as r:
+                      dados = json.load(r)
+                  if dados.get("ok") is not True:
+                      codigo = dados.get("error_code")
+                      rejeicao(metodo, codigo)
+                  return dados.get("result")
+              except HTTPError as e:
+                  rejeicao(metodo, e.code)
+              except (URLError, TimeoutError, OSError, ValueError, TypeError):
+                  falha(metodo + ": conexão ou resposta inválida; confira o serviço antes de tentar de novo.")
+
+          def rejeicao(metodo, codigo):
+              motivos = {
+                  400: "Chat não encontrado ou solicitação inválida. Abra o bot e pressione Iniciar; confira o CHAT_ID.",
+                  401: "Token não autorizado. Confira o BOT_TOKEN nos Secrets.",
+                  403: "Bot bloqueado ou sem permissão. Abra ou desbloqueie o bot no Telegram.",
+                  404: "Bot ou método não encontrado. Confira o BOT_TOKEN.",
+                  429: "Limite temporário do Telegram. Aguarde antes de tentar novamente.",
+              }
+              falha(metodo + " - HTTP " + str(codigo if isinstance(codigo, int) else "?") + ". " + motivos.get(codigo, "Resposta não aceita."))
+
+          bot = chamada("getMe", {})
+          if not isinstance(bot, dict) or bot.get("is_bot") is not True:
+              falha("Não foi possível confirmar a identidade do bot.")
+          print("Telegram: token aceito.", flush=True)
+
+          destino = chamada("getChat", {"chat_id": chat})
+          if not isinstance(destino, dict) or destino.get("type") != "private" or str(destino.get("id")) != chat:
+              falha("O destino não foi confirmado como conversa privada. Nenhuma mensagem enviada.")
+          print("Telegram: destino privado confirmado.", flush=True)
+
+          mensagem = "✅ GreenSinalPro | TESTE DE CONEXÃO\nSe você está lendo esta mensagem, o bot conseguiu enviar ao Telegram.\nTeste técnico: sem palpites, sem apostas."
+          recebido = chamada("sendMessage", {"chat_id": chat, "text": mensagem})
+          if not isinstance(recebido, dict) or not isinstance(recebido.get("message_id"), int):
+              falha("Telegram não confirmou o identificador da mensagem. Confira o telefone antes de repetir.")
+          if str(recebido.get("chat", {}).get("id")) != chat:
+              falha("Telegram respondeu com destino diferente. Confira os Secrets.")
+          print("Telegram: OK - mensagem de teste aceita. Confirme a chegada no telefone.", flush=True)
+          PY
