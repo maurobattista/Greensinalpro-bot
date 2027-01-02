@@ -1,0 +1,204 @@
+name: GreenSinalPro - Cobertura ampla (teste)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cobertura:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Cruzar agenda e cobertura por competição
+        env:
+          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
+        run: |
+          cat > /tmp/gsp_cobertura_ampla.py <<'PYCODE'
+          """GreenSinalPro: coverage discovery by competition and season, no predictions.
+          Run --self-test offline. Actual requests are intentionally capped and halt on errors.
+          Only aggregate counts are printed; no keys, user/account data, odds or messages.
+          """
+          import argparse, collections, datetime as dt, json, os, sys, contextlib, io
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError, URLError
+          from zoneinfo import ZoneInfo
+          
+          NJ = ZoneInfo('America/New_York')
+          BASE = 'https://v3.football.api-sports.io'
+          
+          class SourceError(Exception): pass
+          
+          class API:
+              def __init__(self, key, transport=urlopen, limit=4):
+                  if not key: raise SourceError('Chave da API não configurada.')
+                  self.key, self.transport, self.limit = key, transport, limit
+                  self.calls=0; self.remaining=None; self.halted=False
+              def get(self, endpoint, **params):
+                  if self.halted or self.calls>=self.limit or (self.remaining is not None and self.remaining<=50):
+                      raise SourceError('Limite preventivo atingido; sem novas consultas.')
+                  self.calls += 1
+                  url=BASE+'/'+endpoint+('?' + urlencode(params) if params else '')
+                  try:
+                      with self.transport(Request(url,headers={'x-apisports-key': self.key}), timeout=20) as r:
+                          d=json.load(r)
+                          v=r.headers.get('x-ratelimit-requests-remaining')
+                          if v is not None:
+                              try: self.remaining=int(v)
+                              except ValueError: pass
+                  except HTTPError as e:
+                      self.halted=True; raise SourceError(f'Fornecedor retornou HTTP {e.code}.') from None
+                  except (URLError, TimeoutError, ValueError, OSError):
+                      self.halted=True; raise SourceError('Falha de conexão ou resposta inválida.') from None
+                  if not isinstance(d,dict):
+                      self.halted=True; raise SourceError('Formato de resposta inválido.')
+                  if d.get('errors'):
+                      self.halted=True
+                      fields=d['errors'] if isinstance(d['errors'],dict) else {}
+                      known={'plan','requests','token','apikey','rateLimit','rate_limit','season','date','access','subscription'}
+                      safe=[k for k in fields if k in known]
+                      raise SourceError('Fornecedor recusou a consulta'+ (': '+', '.join(safe) if safe else ' (motivo não especificado)')+'.')
+                  return d
+          
+          def kickoff(value):
+              try:
+                  t=dt.datetime.fromisoformat(value.replace('Z','+00:00'))
+                  return t.astimezone(NJ) if t.tzinfo else None
+              except (AttributeError,ValueError,TypeError): return None
+          
+          def discover(payload, day, now):
+              """No country or competition whitelist. Keep all future scheduled fixtures.
+              Missing fields never become zeros. Remove duplicates by official fixture ID.
+              """
+              if not isinstance(payload,dict) or not isinstance(payload.get('response'),list):
+                  raise SourceError('Agenda não retornou lista válida.')
+              if payload.get('errors'): raise SourceError('Agenda recusada pelo fornecedor.')
+              seen=set(); cards=[]; skipped=collections.Counter()
+              for j in payload['response']:
+                  if not isinstance(j,dict): skipped['registro inválido']+=1; continue
+                  f=j.get('fixture') or {}; l=j.get('league') or {}; t=j.get('teams') or {}
+                  h=t.get('home') or {}; a=t.get('away') or {}; fid=f.get('id'); at=kickoff(f.get('date'))
+                  if not isinstance(fid,int) or not isinstance(l.get('id'),int) or not isinstance(l.get('season'),int) or not at or not h.get('id') or not a.get('id') or not l.get('name') or not h.get('name') or not a.get('name'):
+                      skipped['campos ausentes']+=1; continue
+                  if at.date()!=day or at<=now.astimezone(NJ) or (f.get('status') or {}).get('short')!='NS':
+                      skipped['fora da janela ou não agendado']+=1; continue
+                  if fid in seen: skipped['duplicado']+=1; continue
+                  seen.add(fid)
+                  cards.append({'id':fid,'league_id':l['id'],'season':l['season'],'league':l['name'],'country':l.get('country'),'kickoff':at.isoformat(),'home_id':h['id'],'away_id':a['id'],'home':h['name'],'away':a['name']})
+              cards.sort(key=lambda m:(m['kickoff'],m['id']))
+              return cards,dict(skipped)
+          
+          
+          # Flags inform coverage by competition/season; they are not proof of actual data.
+          FIELDS = ('statistics_fixtures','lineups','events','standings','odds')
+          def coverage_index(payload):
+              entries=payload.get('response')
+              if not isinstance(entries,list) or not entries:
+                  raise SourceError('Catálogo de cobertura vazio ou inválido.')
+              if (payload.get('paging') or {}).get('total',1)>1:
+                  raise SourceError('Catálogo paginado: teste interrompido para preservar a cota.')
+              index={}
+              for entry in entries:
+                  if not isinstance(entry,dict): continue
+                  league=entry.get('league') or {}
+                  lid=league.get('id')
+                  if not isinstance(lid,int): continue
+                  seasons=entry.get('seasons')
+                  if not isinstance(seasons,list): continue
+                  for season in seasons:
+                      if not isinstance(season,dict) or not isinstance(season.get('year'),int): continue
+                      cov=season.get('coverage') or {}
+                      if not isinstance(cov,dict): cov={}
+                      fixtures=cov.get('fixtures') or {}
+                      if not isinstance(fixtures,dict): fixtures={}
+                      flags={k:fixtures.get(k) if k in ('statistics_fixtures','lineups','events') else cov.get(k) for k in FIELDS}
+                      row={k:v if isinstance(v,bool) else None for k,v in flags.items()}
+                      key=(lid,season['year'])
+                      if key in index:
+                          # Inconsistent duplicate flags become unknown, not yes.
+                          row={k:v if v==index[key][k] else None for k,v in row.items()}
+                      index[key]=row
+              if not index: raise SourceError('Catálogo sem competições com temporada identificada.')
+              return index
+          
+          def summarize(cards,index):
+              count={k:{'sim':0,'nao':0,'desconhecido':0} for k in FIELDS}
+              matched=0; both=0
+              for card in cards:
+                  key=(card['league_id'],card['season'])
+                  row=index.get(key)
+                  if row is not None: matched+=1
+                  row=row or {}
+                  if row.get('statistics_fixtures') is True and row.get('odds') is True: both+=1
+                  for k in FIELDS:
+                      v=row.get(k)
+                      count[k]['sim' if v is True else 'nao' if v is False else 'desconhecido']+=1
+              return {'partidas':len(cards),'competicoes_temporadas':len({(m['league_id'],m['season']) for m in cards}),'catalogo_encontrado':matched,'catalogo_ausente':len(cards)-matched,'cobertura_declarada':count,'estatisticas_e_odds_declaradas':both}
+          
+          def scan(api, days, now):
+              info=api.get('status').get('response')
+              if not isinstance(info,dict): raise SourceError('Status da conta indisponível.')
+              subscription=info.get('subscription') or {}; requests=info.get('requests') or {}
+              if subscription.get('active') is not True: raise SourceError('Fornecedor não confirmou assinatura ativa.')
+              current,limit=requests.get('current'),requests.get('limit_day')
+              if not isinstance(current,int) or not isinstance(limit,int) or limit-current < 50+len(days)+2:
+                  raise SourceError('Cota insuficiente ou não confirmada; teste não realizado.')
+              api.remaining=limit-current
+              print(f'Cota indicada pelo fornecedor: {current}/{limit}.')
+              index=coverage_index(api.get('leagues',current='true'))
+              results=[]
+              for day in days:
+                  payload=api.get('fixtures',date=day.isoformat(),timezone='America/New_York')
+                  if (payload.get('paging') or {}).get('total',1)>1:
+                      raise SourceError('Agenda paginada: cobertura incompleta; não declarar total.')
+                  cards,skipped=discover(payload,day,now)
+                  results.append({'date':day.isoformat(),**summarize(cards,index),'agenda_descartada':skipped})
+              print('COBERTURA DECLARADA POR COMPETIÇÃO/TEMPORADA | NÃO É VALIDAÇÃO DE PARTIDAS')
+              for item in results: print(json.dumps(item,ensure_ascii=False))
+              print('Campos declarados disponíveis podem faltar em jogos individuais. Nenhuma odd, previsão ou estatística de partida foi consultada.')
+              return results
+          
+          def test():
+              day=dt.date(2027,1,2); now=dt.datetime(2027,1,2,8,tzinfo=NJ)
+              def fixture(i,l,year=2026,status='NS'):
+                  return {'fixture':{'id':i,'date':'2027-01-02T12:00:00-05:00','status':{'short':status}},'league':{'id':l,'season':year,'name':f'Liga {l}'},'teams':{'home':{'id':i*2,'name':'A'},'away':{'id':i*2+1,'name':'B'}}}
+              def entry(l,year,stats,odds):
+                  return {'league':{'id':l},'seasons':[{'year':year,'coverage':{'fixtures':{'statistics_fixtures':stats,'lineups':True,'events':True},'odds':odds,'standings':False}}]}
+              cov={'response':[entry(39,2026,True,True),entry(777,2026,False,True),entry(888,2025,True,True),entry(999,2026,None,False)]}
+              payload={'response':[fixture(1,39),fixture(2,777),fixture(3,888),fixture(4,999),fixture(2,777),fixture(5,39,status='FT')]}
+              idx=coverage_index(cov)
+              cards,skip=discover(payload,day,now); assert len(cards)==4 and skip=={'duplicado':1,'fora da janela ou não agendado':1}
+              summary=summarize(cards,idx)
+              assert summary['catalogo_encontrado']==3 and summary['catalogo_ausente']==1
+              assert summary['cobertura_declarada']['statistics_fixtures']=={'sim':1,'nao':1,'desconhecido':2}
+              assert summary['estatisticas_e_odds_declaradas']==1
+              assert all(sum(count.values())==4 for count in summary['cobertura_declarada'].values())
+              assert coverage_index({'response':[entry(39,2026,True,True),entry(39,2026,False,True)]})[(39,2026)]['statistics_fixtures'] is None
+              class Fake:
+                  def __init__(self,active=True,used=12): self.active=active; self.used=used; self.calls=[]
+                  def get(self,e,**p):
+                      self.calls.append(e)
+                      if e=='status': return {'response':{'subscription':{'active':self.active},'requests':{'current':self.used,'limit_day':100}}}
+                      if e=='leagues': assert p=={'current':'true'}; return cov
+                      if e=='fixtures': return payload
+                      raise AssertionError(e)
+              f=Fake()
+              with contextlib.redirect_stdout(io.StringIO()):
+                  results=scan(f,[day,day+dt.timedelta(days=1)],now)
+              assert results[0]['partidas']==4 and results[1]['partidas']==0 and f.calls==['status','leagues','fixtures','fixtures']
+              for f in [Fake(False),Fake(True,49),Fake(True,97)]:
+                  try: scan(f,[day,day+dt.timedelta(days=1)],now); raise AssertionError('não bloqueou')
+                  except SourceError: assert f.calls==['status']
+              try: coverage_index({**cov,'paging':{'total':2}}); raise AssertionError('não bloqueou')
+              except SourceError: pass
+              print('Testes simulados aprovados; nenhuma chamada externa realizada.')
+          
+          def main():
+              p=argparse.ArgumentParser();p.add_argument('--self-test',action='store_true');a=p.parse_args()
+              if a.self_test: test(); return
+              now=dt.datetime.now(NJ)
+              try: scan(API(os.getenv('API_FOOTBALL_KEY','').strip()),[now.date(),now.date()+dt.timedelta(days=1)],now)
+              except SourceError as e: print('Teste interrompido:',e); sys.exit(1)
+          if __name__=='__main__': main()
+          PYCODE
+          python3 /tmp/gsp_cobertura_ampla.py --self-test
+          python3 /tmp/gsp_cobertura_ampla.py
