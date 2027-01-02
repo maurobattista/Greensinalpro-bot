@@ -1,0 +1,143 @@
+name: GreenSinalPro - Descoberta ampla (teste)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  agenda:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Validar e consultar agenda de todas as ligas
+        env:
+          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
+        run: |
+          cat > /tmp/gsp_agenda_ampla.py <<'PYCODE'
+          """GreenSinalPro: discovery of all covered league/cup fixtures, no signals.
+          Run --self-test offline. Actual requests are intentionally capped and halt on errors.
+          Only aggregate counts are printed; no keys, user/account data, odds or messages.
+          """
+          import argparse, collections, datetime as dt, json, os, sys
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError, URLError
+          from zoneinfo import ZoneInfo
+          
+          NJ = ZoneInfo('America/New_York')
+          BASE = 'https://v3.football.api-sports.io'
+          
+          class SourceError(Exception): pass
+          
+          class API:
+              def __init__(self, key, transport=urlopen, limit=3):
+                  if not key: raise SourceError('Chave da API não configurada.')
+                  self.key, self.transport, self.limit = key, transport, limit
+                  self.calls=0; self.remaining=None; self.halted=False
+              def get(self, endpoint, **params):
+                  if self.halted or self.calls>=self.limit or (self.remaining is not None and self.remaining<=5):
+                      raise SourceError('Limite preventivo atingido; sem novas consultas.')
+                  self.calls += 1
+                  url=BASE+'/'+endpoint+('?' + urlencode(params) if params else '')
+                  try:
+                      with self.transport(Request(url,headers={'x-apisports-key': self.key}), timeout=20) as r:
+                          d=json.load(r)
+                          v=r.headers.get('x-ratelimit-requests-remaining')
+                          if v is not None:
+                              try: self.remaining=int(v)
+                              except ValueError: pass
+                  except HTTPError as e:
+                      self.halted=True; raise SourceError(f'Fornecedor retornou HTTP {e.code}.') from None
+                  except (URLError, TimeoutError, ValueError, OSError):
+                      self.halted=True; raise SourceError('Falha de conexão ou resposta inválida.') from None
+                  if not isinstance(d,dict):
+                      self.halted=True; raise SourceError('Formato de resposta inválido.')
+                  if d.get('errors'):
+                      self.halted=True
+                      fields=d['errors'] if isinstance(d['errors'],dict) else {}
+                      known={'plan','requests','token','apikey','rateLimit','rate_limit','season','date','access','subscription'}
+                      safe=[k for k in fields if k in known]
+                      raise SourceError('Fornecedor recusou a consulta'+ (': '+', '.join(safe) if safe else ' (motivo não especificado)')+'.')
+                  return d
+          
+          def kickoff(value):
+              try:
+                  t=dt.datetime.fromisoformat(value.replace('Z','+00:00'))
+                  return t.astimezone(NJ) if t.tzinfo else None
+              except (AttributeError,ValueError,TypeError): return None
+          
+          def discover(payload, day, now):
+              """No country or competition whitelist. Keep all future scheduled fixtures.
+              Missing fields never become zeros. Remove duplicates by official fixture ID.
+              """
+              if not isinstance(payload,dict) or not isinstance(payload.get('response'),list):
+                  raise SourceError('Agenda não retornou lista válida.')
+              if payload.get('errors'): raise SourceError('Agenda recusada pelo fornecedor.')
+              seen=set(); cards=[]; skipped=collections.Counter()
+              for j in payload['response']:
+                  if not isinstance(j,dict): skipped['registro inválido']+=1; continue
+                  f=j.get('fixture') or {}; l=j.get('league') or {}; t=j.get('teams') or {}
+                  h=t.get('home') or {}; a=t.get('away') or {}; fid=f.get('id'); at=kickoff(f.get('date'))
+                  if not isinstance(fid,int) or not isinstance(l.get('id'),int) or not isinstance(l.get('season'),int) or not at or not h.get('id') or not a.get('id') or not l.get('name') or not h.get('name') or not a.get('name'):
+                      skipped['campos ausentes']+=1; continue
+                  if at.date()!=day or at<=now.astimezone(NJ) or (f.get('status') or {}).get('short')!='NS':
+                      skipped['fora da janela ou não agendado']+=1; continue
+                  if fid in seen: skipped['duplicado']+=1; continue
+                  seen.add(fid)
+                  cards.append({'id':fid,'league_id':l['id'],'season':l['season'],'league':l['name'],'country':l.get('country'),'kickoff':at.isoformat(),'home_id':h['id'],'away_id':a['id'],'home':h['name'],'away':a['name']})
+              cards.sort(key=lambda m:(m['kickoff'],m['id']))
+              return cards,dict(skipped)
+          
+          def scan(api, days, now):
+              info=api.get('status').get('response')
+              if not isinstance(info,dict): raise SourceError('Status da conta indisponível.')
+              subscription=info.get('subscription') or {}; requests=info.get('requests') or {}
+              if subscription.get('active') is not True: raise SourceError('Fornecedor não confirmou assinatura ativa.')
+              current,limit=requests.get('current'),requests.get('limit_day')
+              if not isinstance(current,int) or not isinstance(limit,int) or limit-current<=5:
+                  raise SourceError('Cota insuficiente ou não confirmada; nenhuma agenda consultada.')
+              api.remaining=limit-current
+              print(f'Cota indicada pelo fornecedor: {current}/{limit}.')
+              cards=[]; results=[]
+              for day in days:
+                  payload=api.get('fixtures',date=day.isoformat(),timezone='America/New_York')
+                  if (payload.get('paging') or {}).get('total',1)>1:
+                      raise SourceError('Agenda paginada: cobertura incompleta; não declarar total.')
+                  found,skipped=discover(payload,day,now)
+                  cards.extend(found)
+                  results.append({'date':day.isoformat(),'future_matches':len(found),'competitions':len({(m['league_id'],m['season']) for m in found}),'skipped':skipped})
+              for item in results: print(json.dumps(item,ensure_ascii=False))
+              print('Agenda identificada; histórico, odds, estatísticas e cobertura por partida ainda não validados.')
+              return cards
+          
+          def test():
+              day=dt.date(2027,1,2); now=dt.datetime(2027,1,2,8,tzinfo=NJ)
+              def make(i,l,s='NS',hour='12:00'):
+                  return {'fixture':{'id':i,'date':f'2027-01-02T{hour}:00-05:00','status':{'short':s}},'league':{'id':l,'season':2026,'name':f'Liga {l}'},'teams':{'home':{'id':i*2,'name':'A'},'away':{'id':i*2+1,'name':'B'}}}
+              payload={'response':[make(1,39),make(2,777),make(3,1243),make(2,777),make(4,39,'FT'),make(5,39,'NS','07:00'),{},make(6,888)]}
+              cards,skip=discover(payload,day,now)
+              assert [c['id'] for c in cards]==[1,2,3,6] and len({c['league_id'] for c in cards})==4
+              assert skip=={'duplicado':1,'fora da janela ou não agendado':2,'campos ausentes':1}
+              class Fake:
+                  def __init__(self,active=True,used=12): self.active=active; self.used=used; self.calls=[]
+                  def get(self,e,**p):
+                      self.calls.append(e)
+                      return {'response':{'subscription':{'active':self.active},'requests':{'current':self.used,'limit_day':100}}} if e=='status' else payload
+              f=Fake(); assert len(scan(f,[day],now))==4 and f.calls==['status','fixtures']
+              for f in [Fake(False),Fake(True,97)]:
+                  try: scan(f,[day],now); raise AssertionError('não bloqueou')
+                  except SourceError: assert f.calls==['status']
+              try: discover({'errors':{'plan':'no'},'response':[]},day,now); raise AssertionError('não bloqueou')
+              except SourceError: pass
+              print('Testes locais aprovados; nenhuma chamada externa realizada.')
+          
+          def main():
+              p=argparse.ArgumentParser();p.add_argument('--self-test',action='store_true');p.add_argument('--tomorrow',action='store_true');a=p.parse_args()
+              if a.self_test: test(); return
+              now=dt.datetime.now(NJ); days=[now.date()];
+              if a.tomorrow: days.append(now.date()+dt.timedelta(days=1))
+              try: scan(API(os.getenv('API_FOOTBALL_KEY','').strip()),days,now)
+              except SourceError as e: print('Teste interrompido:',e); sys.exit(1)
+          if __name__=='__main__': main()
+          PYCODE
+          python3 /tmp/gsp_agenda_ampla.py --self-test
+          python3 /tmp/gsp_agenda_ampla.py --tomorrow
